@@ -12,8 +12,9 @@
 class IViewer {
 public:
     virtual ~IViewer() = default;
-    virtual void render(const Grid& grid, int currentHour) = 0;
+    virtual void render(const Grid& grid, const Colony& colony, int currentHour) = 0;
     virtual bool isOpen() const = 0;
+    virtual int getStepsPerFrame() const { return 1; }
 };
 
 class Simulator {
@@ -22,6 +23,7 @@ public:
 
     void run(IViewer* viewer = nullptr);
     void stepHour();
+    bool isFinished() const;
 
     int getCurrentHour() const { return currentHour_; }
     const SimulationConfig& getConfig() const { return config_; }
@@ -32,6 +34,7 @@ public:
 
 private:
     int computeNextSlaverHour() const;
+    EvolutionRecord makeRecord() const;
 
     SimulationConfig config_;
     mutable std::mt19937 rng_;

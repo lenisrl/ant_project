@@ -20,6 +20,11 @@ private:
     double evaporationRate;
     double diffusionRate;
     std::vector<double> pheromoneBuffer;
+    std::vector<int> occupancy;
+    std::vector<int> traffic;
+    int maxTraffic = 0;
+
+    std::size_t indexOf(const Position& pos) const;
 
 public:
     class Neighbors
@@ -50,6 +55,16 @@ public:
     Neighbors getNeighbors(const Position& pos) const;
     int getCellCapacity(const Position& pos) const;
     bool canOccupy(const Position& pos, int count) const;
+
+    int getOccupancy(const Position& pos) const;
+    bool hasRoom(const Position& pos) const;
+    void addOccupant(const Position& pos);
+    void removeOccupant(const Position& pos);
+    void clearOccupancy();
+
+    int getTraffic(const Position& pos) const;
+    int getMaxTraffic() const;
+    void recordPassage(const Position& pos);
 };
 
 #endif

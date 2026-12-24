@@ -5,6 +5,8 @@
 
 namespace
 {
+constexpr double kNegligiblePheromone = 1e-6;
+
 int validateDimension(int dimension)
 {
     if (dimension <= 0 || dimension % 2 == 0)
@@ -19,7 +21,9 @@ Grid::Grid(int width, int height, const SimulationConfig& config)
       maxCellCapacity(config.maxCellCapacity),
       maxColonyCellCapacity(config.maxColonyCellCapacity),
       pheromoneSaturation(config.pheromoneSaturation),
-      evaporationRate(config.evaporationRate), diffusionRate(config.diffusionRate)
+      evaporationRate(config.evaporationRate), diffusionRate(config.diffusionRate),
+      occupancy(static_cast<std::size_t>(this->width) * this->height, 0),
+      traffic(occupancy.size(), 0)
 {
     if (maxCellCapacity <= 0 || maxColonyCellCapacity <= 0 ||
         !std::isfinite(pheromoneSaturation) || pheromoneSaturation <= 0.0 ||
@@ -46,6 +50,9 @@ void Grid::setWidth(int newWidth)
     for (auto& row : cells)
         row.resize(newWidth);
     width = newWidth;
+    occupancy.assign(static_cast<std::size_t>(width) * height, 0);
+    traffic.assign(occupancy.size(), 0);
+    maxTraffic = 0;
 }
 
 void Grid::setHeight(int newHeight)
@@ -57,6 +64,9 @@ void Grid::setHeight(int newHeight)
     for (int y = height; y < newHeight; ++y)
         cells[y].resize(width);
     height = newHeight;
+    occupancy.assign(static_cast<std::size_t>(width) * height, 0);
+    traffic.assign(occupancy.size(), 0);
+    maxTraffic = 0;
 }
 
 Cell& Grid::getCell(const Position& pos)
@@ -94,7 +104,8 @@ void Grid::updatePheromones()
                 else
                 {
                     cell.evaporate(evaporationRate);
-                    cell.setPheromoneLevel(cell.getPheromoneLevel(), pheromoneSaturation);
+                    const double level = cell.getPheromoneLevel();
+                    cell.setPheromoneLevel(level < kNegligiblePheromone ? 0.0 : level, pheromoneSaturation);
                 }
             }
         return;
@@ -132,10 +143,13 @@ void Grid::updatePheromones()
                 pheromoneBuffer[static_cast<std::size_t>(neighbor.getY()) * width + neighbor.getX()] += share;
         }
 
+    // Les traces négligeables sont effacées : sinon la diffusion finit par toucher toute la carte.
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)
-            cells[y][x].setPheromoneLevel(
-                pheromoneBuffer[static_cast<std::size_t>(y) * width + x], pheromoneSaturation);
+        {
+            const double level = pheromoneBuffer[static_cast<std::size_t>(y) * width + x];
+            cells[y][x].setPheromoneLevel(level < kNegligiblePheromone ? 0.0 : level, pheromoneSaturation);
+        }
 }
 
 bool Grid::isValidPosition(const Position& pos) const
@@ -179,4 +193,53 @@ bool Grid::canOccupy(const Position& pos, int count) const
 {
     const int capacity = getCellCapacity(pos);
     return count >= 0 && count <= capacity;
+}
+
+std::size_t Grid::indexOf(const Position& pos) const
+{
+    if (!isValidPosition(pos))
+        throw std::out_of_range("Position out of grid bounds");
+    return static_cast<std::size_t>(pos.getY()) * width + pos.getX();
+}
+
+int Grid::getOccupancy(const Position& pos) const
+{
+    return occupancy[indexOf(pos)];
+}
+
+bool Grid::hasRoom(const Position& pos) const
+{
+    return isValidPosition(pos) && canOccupy(pos, getOccupancy(pos) + 1);
+}
+
+void Grid::addOccupant(const Position& pos)
+{
+    ++occupancy[indexOf(pos)];
+}
+
+void Grid::removeOccupant(const Position& pos)
+{
+    int& count = occupancy[indexOf(pos)];
+    if (count > 0)
+        --count;
+}
+
+void Grid::clearOccupancy()
+{
+    std::fill(occupancy.begin(), occupancy.end(), 0);
+}
+
+int Grid::getTraffic(const Position& pos) const
+{
+    return traffic[indexOf(pos)];
+}
+
+int Grid::getMaxTraffic() const
+{
+    return maxTraffic;
+}
+
+void Grid::recordPassage(const Position& pos)
+{
+    maxTraffic = std::max(maxTraffic, ++traffic[indexOf(pos)]);
 }

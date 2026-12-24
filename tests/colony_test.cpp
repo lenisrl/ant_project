@@ -5,6 +5,7 @@
 #include "models/colony.hpp"
 #include "models/grid.hpp"
 #include "models/ants/ant.hpp"
+#include <cstdint>
 #include <stdexcept>
 
 TEST(ColonyTests, ColonyConstructorTests)
@@ -28,6 +29,21 @@ TEST(ColonyTests, ColonyDepositAndConsumeFoodTests)
 
     EXPECT_FALSE(colony.consumeFood(10));
     EXPECT_EQ(colony.getFoodStock(), 5);
+}
+
+TEST(ColonyTests, ColonyHandlesFractionalFoodUnits)
+{
+    Colony colony(Position(0, 0), 0.02);
+
+    EXPECT_TRUE(colony.consumeFood(0.01));
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 0.01);
+    EXPECT_TRUE(colony.consumeFood(0.001));
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 0.009);
+    EXPECT_FALSE(colony.consumeFood(0.01));
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 0.009);
+
+    colony.depositFood(0.5);
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 0.509);
 }
 
 TEST(ColonyTests, QueenAliveAndPopulationTracking)
@@ -207,4 +223,79 @@ TEST(ColonyTests, ColonyExpandTests)
     colony.updateExpansion(grid, 100);
     EXPECT_EQ(colony.getTotalPopulation(), 0u);
     EXPECT_EQ(colony.getColonyCells().size(), 3u);
+}
+
+TEST(ColonyTests, FirstBornIsAlwaysAScout)
+{
+    for (std::uint32_t seed = 0; seed < 20; ++seed)
+    {
+        Ant::seedRandom(seed);
+        SimulationConfig config;
+        config.workerBirthProbability = 1.0;
+        config.soldierBirthProbability = 0.0;
+        Grid grid(21, 21);
+        Colony colony(Position(10, 10), 10.0);
+        colony.initialize(grid, config);
+
+        colony.stepAll(grid, config, config.hoursPerDay);
+
+        ASSERT_EQ(colony.getMembers().size(), 2u);
+        EXPECT_EQ(colony.getMembers()[0]->getRole(), AntRole::SCOUT);
+        EXPECT_EQ(colony.getMembers()[1]->getRole(), AntRole::WORKER);
+    }
+}
+
+TEST(ColonyTests, BirthRolesFollowConfiguredProbabilities)
+{
+    Ant::seedRandom(7);
+    SimulationConfig config;
+    config.birthsPerDay = 1000;
+    config.colonyExpansionThreshold = 100000;
+    Grid grid(21, 21);
+    Colony colony(Position(10, 10), 1000.0);
+    colony.initialize(grid, config);
+
+    colony.stepAll(grid, config, config.hoursPerDay);
+
+    const double total = static_cast<double>(colony.getMembers().size());
+    EXPECT_NEAR(colony.getCountByRole(AntRole::WORKER) / total, 0.80, 0.05);
+    EXPECT_NEAR(colony.getCountByRole(AntRole::SOLDIER) / total, 0.15, 0.04);
+    EXPECT_NEAR(colony.getCountByRole(AntRole::SCOUT) / total, 0.05, 0.03);
+}
+
+TEST(ColonyTests, RescuedLarvaeHatchEvenOnADayWithoutBirths)
+{
+    SimulationConfig config;
+    Grid grid(21, 21);
+    Colony colony(Position(10, 10), 10.0);
+    colony.initialize(grid, config);
+
+    colony.notifyQueenAttacked();
+    colony.rescueLarvae(2);
+    colony.stepAll(grid, config, config.hoursPerDay);
+    EXPECT_EQ(colony.getTotalPopulation(), 3u);
+    EXPECT_EQ(colony.getPendingLarvaeBonus(), 0);
+
+    colony.rescueLarvae(2);
+    colony.stepAll(grid, config, 2 * config.hoursPerDay);
+    EXPECT_EQ(colony.getTotalPopulation(), 7u);
+}
+
+TEST(ColonyTests, NewbornsAreSpreadOverNestCellsWithRoom)
+{
+    SimulationConfig config;
+    config.maxColonyCellCapacity = 2;
+    config.colonyExpansionThreshold = 1;
+    Grid grid(5, 5, config);
+    Colony colony(Position(2, 2), 10.0);
+    colony.initialize(grid, config);
+    colony.updateExpansion(grid, 1);
+
+    colony.stepAll(grid, config, config.hoursPerDay);
+    colony.stepAll(grid, config, 2 * config.hoursPerDay);
+
+    for (const auto& ant : colony.getMembers())
+        EXPECT_EQ(grid.getCell(ant->getPosition()).getType(), CellType::COLONY);
+    for (const Position& cell : colony.getColonyCells())
+        EXPECT_LE(grid.getOccupancy(cell), 2);
 }

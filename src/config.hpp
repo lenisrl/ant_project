@@ -26,12 +26,30 @@ struct SimulationConfig {
     double evaporationRate = 0.05;
     double diffusionRate = 0.002;
     double majorWorkerPheromoneReserve = 500.0;
+    // Part de la réserve déposée à chaque case du retour : dose décroissante mais jamais nulle.
+    double pheromoneDepositRatio = 0.1;
+    // Probabilité qu'une ouvrière ignore les phéromones pour explorer une autre case.
+    double workerExplorationRate = 0.1;
+    double foodUnitsPerTrip = 1.0;
     int slaverMinIntervalDays = 5;
     int slaverMaxIntervalDays = 10;
     int queenLifespanYears = 10;
     int antLifespanYears = 1;
     int hoursPerDay = 24;
     int daysPerYear = 365;
+    double queenDailyFood = 0.01;
+    double antDailyFood = 0.001;
+    double slaverDailyFood = 0.001;
+    int colonyMaxHungerDays = 10;
+    int slaverMaxHungerDays = 10;
+    int birthsPerDay = 2;
+    double workerBirthProbability = 0.80;
+    double soldierBirthProbability = 0.15;
+    int workerMinorDays = 15;
+    int scoutMinorDays = 2;
+    int soldierPatrolDays = 100;
+    int larvaeStolenPerAttack = 2;
+    double soldierKillProbability = 0.5;
 };
 
 #endif

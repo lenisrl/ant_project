@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run tests
+        run: make test
+
+  build_linux:
+    name: Build Linux
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Linux binary
+        run: make linux
+
+      - name: Upload Linux binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-linux
+          path: build/simulator-linux
+          retention-days: 90
+
+  build_windows:
+    name: Build Windows
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64
+
+      - name: Build Windows binary
+        run: make windows
+
+      - name: Upload Windows binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-windows
+          path: build/simulator-windows.exe
+          retention-days: 90
+
+  build_macos:
+    name: Build macOS
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SFML
+        run: brew install sfml
+
+      - name: Build macOS binary
+        run: make macos CXX_MAC=g++ SFML_MAC_PREFIX="$(brew --prefix sfml)"
+
+      - name: Upload macOS binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-macos
+          path: build/simulator-macos
+          retention-days: 90
+
+  release:
+    name: Release
+    needs:
+      - build_linux
+      - build_windows
+      - build_macos
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:8}"
+          TAG="build-${SHORT_SHA}"
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              dist/simulator-linux \
+              dist/simulator-windows.exe \
+              dist/simulator-macos \
+              --clobber \
+              --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${TAG}" \
+              dist/simulator-linux \
+              dist/simulator-windows.exe \
+              dist/simulator-macos \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "Simulator (${SHORT_SHA})" \
+              --notes "Release all compiled files"
+          fi

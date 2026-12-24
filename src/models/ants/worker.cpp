@@ -1,62 +1,35 @@
 #include "models/ants/worker.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <random>
 #include <vector>
 
+#include "config.hpp"
 #include "models/cell.hpp"
 #include "models/colony.hpp"
 #include "models/grid.hpp"
-
-namespace {
-constexpr int kMinorDaysThreshold = 15;
-constexpr int kHoursPerDay = 24;
-constexpr double kFoodUnit = 1.0;
-constexpr double kPheromoneSaturation = 1000.0;
-constexpr double kBaseReturnPheromone = 40.0;
-constexpr double kMinPheromoneDeposit = 1.0;
-
-std::mt19937& workerRng() {
-    static std::mt19937 rng{std::random_device{}()};
-    return rng;
-}
-
-int stepToward(int current, int target) {
-    if (current < target) {
-        return current + 1;
-    }
-    if (current > target) {
-        return current - 1;
-    }
-    return current;
-}
-
-int manhattanDistance(const Position& a, const Position& b) {
-    return std::abs(a.getX() - b.getX()) + std::abs(a.getY() - b.getY());
-}
-}
 
 Worker::Worker(int id,
                const Position& startPos,
                const Position& center,
                int maxAgeHours,
-               double reserve)
-    : Worker(id, AntRole::WORKER, startPos, center, maxAgeHours, reserve) {}
+               double reserve,
+               int minorAgeHours)
+    : Worker(id, AntRole::WORKER, startPos, center, maxAgeHours, reserve, minorAgeHours) {}
 
 Worker::Worker(int id,
                AntRole role,
                const Position& startPos,
                const Position& center,
                int maxAgeHours,
-               double reserve)
+               double reserve,
+               int minorAgeHours)
     : Ant(id, role, startPos, center, maxAgeHours),
-      carryingFood(false),
-      returningHome(false),
+      carriedFood(0.0),
       pheromoneReserve(reserve),
       initialReserve(reserve > 0.0 ? reserve : 500.0),
       lastDirection{0, 0},
-      returnSteps(0) {}
+      minorAgeHours(minorAgeHours) {}
 
 void Worker::step(Grid& grid, Colony& colony) {
     if (!isAlive()) {
@@ -64,192 +37,167 @@ void Worker::step(Grid& grid, Colony& colony) {
     }
 
     advanceAge();
+    eat(grid, colony);
     if (!isAlive()) {
         dropFoodIfCarrying(grid);
         return;
     }
 
     if (isMinor()) {
-        setPosition(colonyCenter);
-        recordStep(pos);
+        wanderInNest(grid);
         return;
     }
 
-    if (carryingFood || returningHome) {
+    if (isCarryingFood()) {
         stepReturning(grid, colony);
     } else {
-        stepSearching(grid);
+        stepSearching(grid, colony);
     }
-
-    recordStep(pos);
 }
 
-void Worker::stepSearching(Grid& grid) {
-    if (grid.isValidPosition(pos)) {
-        Cell& currentCell = grid.getCell(pos);
-        if (currentCell.getFoodAmount() > 0.0) {
-            const double taken = std::min(kFoodUnit, currentCell.getFoodAmount());
-            currentCell.removeFoodAmount(taken);
-            carryingFood = true;
-            returningHome = true;
-            returnSteps = 0;
-            return;
-        }
-    }
-
-    std::vector<Position> candidates;
-    double bestPheromone = 0.0;
-    std::vector<Position> bestPheromoneCells;
-
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            if (dx == 0 && dy == 0) {
-                continue;
-            }
-            const Position next{pos.getX() + dx, pos.getY() + dy};
-            if (!grid.isValidPosition(next)) {
-                continue;
-            }
-            const Cell& cell = grid.getCell(next);
-            if (cell.isObstacle() || !cell.isExplored()) {
-                continue;
-            }
-            candidates.push_back(next);
-
-            const double phero = cell.getPheromoneLevel();
-            if (phero > bestPheromone) {
-                bestPheromone = phero;
-                bestPheromoneCells.clear();
-                bestPheromoneCells.push_back(next);
-            } else if (phero > 0.0 && phero == bestPheromone) {
-                bestPheromoneCells.push_back(next);
-            }
-        }
-    }
-
-    if (candidates.empty()) {
+void Worker::wanderInNest(Grid& grid) {
+    if (!isHomeCell(grid, pos)) {
+        moveHome(grid, true);
         return;
     }
 
-    Position chosen = candidates.front();
-    if (!bestPheromoneCells.empty()) {
-        std::uniform_int_distribution<std::size_t> dist(0, bestPheromoneCells.size() - 1);
-        chosen = bestPheromoneCells[dist(workerRng())];
-    } else if (lastDirection.getX() != 0 || lastDirection.getY() != 0) {
-        const Position continuing{pos.getX() + lastDirection.getX(),
-                                  pos.getY() + lastDirection.getY()};
-        auto it = std::find(candidates.begin(), candidates.end(), continuing);
-        if (it != candidates.end() &&
-            manhattanDistance(*it, colonyCenter) >= manhattanDistance(pos, colonyCenter)) {
-            chosen = *it;
-        } else {
-            std::uniform_int_distribution<std::size_t> dist(0, candidates.size() - 1);
-            chosen = candidates[dist(workerRng())];
-        }
-    } else {
-        std::uniform_int_distribution<std::size_t> dist(0, candidates.size() - 1);
-        chosen = candidates[dist(workerRng())];
-    }
-
-    lastDirection = Position{chosen.getX() - pos.getX(), chosen.getY() - pos.getY()};
-    setPosition(chosen);
-
-    if (grid.isValidPosition(pos)) {
-        Cell& landed = grid.getCell(pos);
-        if (landed.getFoodAmount() > 0.0) {
-            const double taken = std::min(kFoodUnit, landed.getFoodAmount());
-            landed.removeFoodAmount(taken);
-            carryingFood = true;
-            returningHome = true;
-            returnSteps = 0;
+    std::vector<Position> nestCells{pos};
+    for (const Position& candidate : walkableNeighbors(grid, false)) {
+        if (isHomeCell(grid, candidate)) {
+            nestCells.push_back(candidate);
         }
     }
+    moveTo(grid, pickRandom(nestCells));
+}
+
+void Worker::stepSearching(Grid& grid, Colony& colony) {
+    const SimulationConfig& config = colony.getConfig();
+    if (isHomeCell(grid, pos)) {
+        visitedThisTrip.clear();
+    }
+    if (pickUpFood(grid, config)) {
+        return;
+    }
+    visitedThisTrip.insert(pos);
+
+    std::vector<Position> fresh;
+    for (const Position& candidate : walkableNeighbors(grid, true)) {
+        if (visitedThisTrip.count(candidate) == 0) {
+            fresh.push_back(candidate);
+        }
+    }
+
+    // Impasse : revenir d'un pas sur le chemin mémorisé pour explorer une autre branche.
+    if (fresh.empty()) {
+        moveHome(grid, true);
+        lastDirection = Position{0, 0};
+        return;
+    }
+
+    const Position previous = pos;
+    const Position chosen = chooseSearchStep(grid, fresh, config);
+    if (moveTo(grid, chosen)) {
+        lastDirection = Position{chosen.getX() - previous.getX(), chosen.getY() - previous.getY()};
+        visitedThisTrip.insert(chosen);
+        pickUpFood(grid, config);
+    }
+}
+
+Position Worker::chooseSearchStep(const Grid& grid,
+                                  const std::vector<Position>& pool,
+                                  const SimulationConfig& config) const {
+    for (const Position& candidate : pool) {
+        const Cell& cell = grid.getCell(candidate);
+        if (cell.getType() == CellType::FOOD && cell.getFoodAmount() > 0.0) {
+            return candidate;
+        }
+    }
+
+    std::uniform_real_distribution<double> chance(0.0, 1.0);
+    if (chance(randomGenerator()) >= config.workerExplorationRate) {
+        // Le dépôt décroît vers le nid : remonter le gradient mène à la nourriture.
+        double bestPheromone = grid.isValidPosition(pos) ? grid.getCell(pos).getPheromoneLevel() : 0.0;
+        std::vector<Position> bestCells;
+        for (const Position& candidate : pool) {
+            const double pheromone = grid.getCell(candidate).getPheromoneLevel();
+            if (pheromone > bestPheromone) {
+                bestPheromone = pheromone;
+                bestCells.assign(1, candidate);
+            } else if (!bestCells.empty() && pheromone == bestPheromone) {
+                bestCells.push_back(candidate);
+            }
+        }
+        if (!bestCells.empty()) {
+            return pickRandom(bestCells);
+        }
+    }
+
+    // Piste absente ou épuisée : poursuivre tout droit en s'éloignant de la colonie.
+    const Position continuing{pos.getX() + lastDirection.getX(), pos.getY() + lastDirection.getY()};
+    const int currentDistance = distance(pos, colonyCenter);
+    if (!(lastDirection == Position{0, 0}) &&
+        std::find(pool.begin(), pool.end(), continuing) != pool.end() &&
+        distance(continuing, colonyCenter) >= currentDistance) {
+        return continuing;
+    }
+
+    std::vector<Position> away;
+    for (const Position& candidate : pool) {
+        if (distance(candidate, colonyCenter) > currentDistance) {
+            away.push_back(candidate);
+        }
+    }
+    return pickRandom(away.empty() ? pool : away);
+}
+
+bool Worker::pickUpFood(Grid& grid, const SimulationConfig& config) {
+    if (!grid.isValidPosition(pos)) {
+        return false;
+    }
+    Cell& cell = grid.getCell(pos);
+    if (cell.getType() != CellType::FOOD || cell.getFoodAmount() <= 0.0) {
+        return false;
+    }
+    carriedFood = cell.takeFood(config.foodUnitsPerTrip);
+    return isCarryingFood();
 }
 
 void Worker::stepReturning(Grid& grid, Colony& colony) {
-    if (pos == colonyCenter) {
-        colony.depositFood(1);
-        carryingFood = false;
-        returningHome = false;
-        pheromoneReserve = initialReserve;
-        returnSteps = 0;
+    if (isHomeCell(grid, pos)) {
+        deliverFood(colony);
         return;
     }
 
-    const Position direct{
-        stepToward(pos.getX(), colonyCenter.getX()),
-        stepToward(pos.getY(), colonyCenter.getY())
-    };
-
-    Position next = direct;
-    if (!grid.isValidPosition(next) || grid.getCell(next).isObstacle()) {
-        int bestDist = manhattanDistance(pos, colonyCenter);
-        std::vector<Position> fallback;
-
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                if (dx == 0 && dy == 0) {
-                    continue;
-                }
-                const Position cand{pos.getX() + dx, pos.getY() + dy};
-                if (!grid.isValidPosition(cand) || grid.getCell(cand).isObstacle()) {
-                    continue;
-                }
-                const int d = manhattanDistance(cand, colonyCenter);
-                if (d < bestDist) {
-                    bestDist = d;
-                    fallback.clear();
-                    fallback.push_back(cand);
-                } else if (d == bestDist) {
-                    fallback.push_back(cand);
-                }
-            }
-        }
-
-        if (!fallback.empty()) {
-            std::uniform_int_distribution<std::size_t> dist(0, fallback.size() - 1);
-            next = fallback[dist(workerRng())];
-        } else {
-            next = pos;
-        }
+    const Position previous = pos;
+    if (moveHome(grid, true) && !(pos == previous)) {
+        depositTrailPheromone(grid.getCell(pos), colony.getConfig());
     }
 
-    if (!(next == pos) && grid.isValidPosition(next) && !grid.getCell(next).isObstacle()) {
-        setPosition(next);
-        ++returnSteps;
-        depositTrailPheromone(grid.getCell(pos), returnSteps);
-    }
-
-    if (pos == colonyCenter) {
-        colony.depositFood(1);
-        carryingFood = false;
-        returningHome = false;
-        pheromoneReserve = initialReserve;
-        returnSteps = 0;
+    if (isHomeCell(grid, pos)) {
+        deliverFood(colony);
     }
 }
 
-void Worker::depositTrailPheromone(Cell& cell, int stepIndex) {
-    if (pheromoneReserve <= 0.0) {
+void Worker::deliverFood(Colony& colony) {
+    colony.depositFood(carriedFood);
+    carriedFood = 0.0;
+    pheromoneReserve = initialReserve;
+    lastDirection = Position{0, 0};
+    visitedThisTrip.clear();
+}
+
+void Worker::depositTrailPheromone(Cell& cell, const SimulationConfig& config) {
+    // Une fraction de la réserve restante : la dose diminue à chaque case sans jamais s'annuler.
+    const double amount = pheromoneReserve * config.pheromoneDepositRatio;
+    if (amount <= 0.0) {
         return;
     }
-
-    const double decayed = kBaseReturnPheromone / static_cast<double>(std::max(1, stepIndex));
-    const double desired = std::max(kMinPheromoneDeposit, decayed);
-    const double amount = std::min({
-        desired,
-        pheromoneReserve,
-        std::max(0.0, kPheromoneSaturation - cell.getPheromoneLevel())
-    });
-
-    if (amount > 0.0) {
-        cell.setPheromoneLevel(cell.getPheromoneLevel() + amount);
-        pheromoneReserve -= amount;
-    }
+    cell.setPheromoneLevel(cell.getPheromoneLevel() + amount, config.pheromoneSaturation);
+    pheromoneReserve -= amount;
 }
 
 WorkerStage Worker::getStage() const {
-    if (ageHours < kMinorDaysThreshold * kHoursPerDay) {
+    if (ageHours < minorAgeHours) {
         return WorkerStage::MINOR;
     }
     return WorkerStage::MAJOR;
@@ -260,16 +208,19 @@ bool Worker::isMinor() const {
 }
 
 bool Worker::isCarryingFood() const {
-    return carryingFood;
+    return carriedFood > 0.0;
+}
+
+double Worker::getPheromoneReserve() const {
+    return pheromoneReserve;
 }
 
 void Worker::dropFoodIfCarrying(Grid& grid) {
-    if (!carryingFood) {
+    if (!isCarryingFood()) {
         return;
     }
     if (grid.isValidPosition(pos)) {
-        grid.getCell(pos).addFoodAmount(kFoodUnit);
+        grid.getCell(pos).dropFood(carriedFood);
     }
-    carryingFood = false;
-    returningHome = false;
+    carriedFood = 0.0;
 }

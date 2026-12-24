@@ -12,11 +12,20 @@ public:
     Soldier(int id,
             const Position& startPos,
             const Position& center,
-            int maxAgeHours);
+            int maxAgeHours,
+            int patrolIntervalHours = 100 * 24);
 
     void step(Grid& grid, Colony& colony) override;
+    bool isReturningToCenter() const;
     void fightSlaver(Slaver& enemy);
     void fightSlaver(Slaver& enemy, Colony& colony);
+
+private:
+    bool chaseSlaver(Grid& grid, const Colony& colony);
+    void patrol(Grid& grid);
+
+    int patrolIntervalHours = 100 * 24;
+    bool returningToCenter = false;
 };
 
 #endif

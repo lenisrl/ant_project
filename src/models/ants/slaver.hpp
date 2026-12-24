@@ -15,13 +15,23 @@ public:
 
     int getStolenLarvae() const;
     bool isReturning() const;
+    bool hasEscaped() const;
     void captureLarvae(int count);
 
+protected:
+    double getDailyRation(const SimulationConfig& config) const override;
+    int getMaxHungerDays(const SimulationConfig& config) const override;
+    bool takeRation(Grid& grid, Colony& colony, double ration) override;
+    bool isHomeCell(const Grid& grid, const Position& p) const override;
+    Position getHome() const override;
+
 private:
+    void escape();
+
     int stolenLarvae = 0;
     bool returningToEnemyNest = false;
+    bool escaped = false;
     Position entryCorner;
-    int hoursWithoutFood = 0;
 };
 
 #endif

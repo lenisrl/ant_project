@@ -15,8 +15,9 @@
 #include "cell.hpp"
 #include "grid.hpp"
 
-Colony::Colony(const Position& centerPos, int initialFood)
-    : center_(centerPos),
+Colony::Colony(const Position& centerPos, double initialFood, const SimulationConfig& config)
+    : config_(config),
+      center_(centerPos),
       foodStock_(initialFood),
       pendingLarvaeBonus_(0),
       nextAntId_(1) {
@@ -26,12 +27,14 @@ Colony::Colony(const Position& centerPos, int initialFood)
 Colony::~Colony() = default;
 
 void Colony::initialize(Grid& grid, const SimulationConfig& config) {
+    config_ = config;
     colonyCells_.clear();
     colonyCells_.push_back(center_);
     members_.clear();
     intruders_.clear();
     pendingLarvaeBonus_ = 0;
     nextAntId_ = 1;
+    stats_ = ColonyStats{};
 
     if (grid.isValidPosition(center_)) {
         grid.getCell(center_).setType(CellType::COLONY);
@@ -46,13 +49,18 @@ const Position& Colony::getCenter() const {
     return center_;
 }
 
-int Colony::getFoodStock() const {
+const SimulationConfig& Colony::getConfig() const {
+    return config_;
+}
+
+double Colony::getFoodStock() const {
     return foodStock_;
 }
 
-void Colony::depositFood(int amount) {
-    if (amount > 0) {
+void Colony::depositFood(double amount) {
+    if (amount > 0.0) {
         foodStock_ += amount;
+        stats_.foodCollected += amount;
     }
 }
 
@@ -60,8 +68,8 @@ int Colony::getPendingLarvaeBonus() const {
     return pendingLarvaeBonus_;
 }
 
-bool Colony::consumeFood(int amount) {
-    if (amount <= 0) {
+bool Colony::consumeFood(double amount) {
+    if (amount <= 0.0) {
         return true;
     }
     if (foodStock_ < amount) {
@@ -81,15 +89,18 @@ void Colony::spawnAnt(AntRole role, const Position& pos, int maxAgeHours, const 
         }
         case AntRole::WORKER: {
             members_.push_back(std::make_unique<Worker>(
-                id, pos, center_, maxAgeHours, config.majorWorkerPheromoneReserve));
+                id, pos, center_, maxAgeHours, config.majorWorkerPheromoneReserve,
+                config.workerMinorDays * config.hoursPerDay));
             break;
         }
         case AntRole::SCOUT: {
-            members_.push_back(std::make_unique<Scout>(id, pos, center_, maxAgeHours));
+            members_.push_back(std::make_unique<Scout>(
+                id, pos, center_, maxAgeHours, config.scoutMinorDays * config.hoursPerDay));
             break;
         }
         case AntRole::SOLDIER: {
-            members_.push_back(std::make_unique<Soldier>(id, pos, center_, maxAgeHours));
+            members_.push_back(std::make_unique<Soldier>(
+                id, pos, center_, maxAgeHours, config.soldierPatrolDays * config.hoursPerDay));
             break;
         }
         case AntRole::SLAVER: {
@@ -103,9 +114,41 @@ void Colony::spawnSlaver(const Position& corner, int maxAgeHours) {
     intruders_.push_back(std::make_unique<Slaver>(nextAntId_++, corner, center_, maxAgeHours));
 }
 
+void Colony::notifyQueenAttacked() {
+    if (isQueenAlive()) {
+        queen_->notifyAttacked();
+    }
+}
+
+void Colony::recordLarvaeStolen(int count) {
+    if (count > 0) {
+        stats_.larvaeStolen += count;
+    }
+}
+
+void Colony::resolveFights(const SimulationConfig& config) {
+    std::uniform_real_distribution<double> chance(0.0, 1.0);
+    for (const auto& ant : members_) {
+        auto* soldier = dynamic_cast<Soldier*>(ant.get());
+        if (soldier == nullptr || !soldier->isAlive()) {
+            continue;
+        }
+        // Un soldat ne peut tenter de tuer qu'un seul esclavagiste par tour.
+        const auto target = std::find_if(intruders_.begin(), intruders_.end(),
+            [soldier](const std::unique_ptr<Slaver>& slaver) {
+                return slaver->isAlive() && slaver->getPosition() == soldier->getPosition();
+            });
+        if (target != intruders_.end() && chance(Ant::randomGenerator()) < config.soldierKillProbability) {
+            soldier->fightSlaver(**target, *this);
+            ++stats_.slaversKilled;
+        }
+    }
+}
+
 void Colony::rescueLarvae(int count) {
     if (count > 0) {
         pendingLarvaeBonus_ += count;
+        stats_.larvaeRescued += count;
     }
 }
 
@@ -173,8 +216,17 @@ void Colony::updateExpansion(Grid& grid, int expansionThreshold) {
 }
 
 void Colony::stepAll(Grid& grid, const SimulationConfig& config, int currentHour) {
+    rebuildOccupancy(grid);
+
     if (queen_ != nullptr && queen_->isAlive()) {
         queen_->step(grid, *this);
+    }
+
+    // Les esclavagistes bougent d'abord : les soldats réagissent à leur position du tour.
+    for (const auto& slaver : intruders_) {
+        if (slaver != nullptr && slaver->isAlive()) {
+            slaver->step(grid, *this);
+        }
     }
 
     for (const auto& ant : members_) {
@@ -183,55 +235,81 @@ void Colony::stepAll(Grid& grid, const SimulationConfig& config, int currentHour
         }
     }
 
-    for (const auto& slaver : intruders_) {
-        if (slaver != nullptr && slaver->isAlive()) {
-            slaver->step(grid, *this);
-        }
-    }
+    resolveFights(config);
 
+    const int maxHungerDays = config.colonyMaxHungerDays;
     members_.erase(
         std::remove_if(members_.begin(), members_.end(),
-                       [](const std::unique_ptr<Ant>& ant) {
-                           return ant == nullptr || !ant->isAlive();
+                       [this, maxHungerDays](const std::unique_ptr<Ant>& ant) {
+                           if (ant != nullptr && ant->isAlive()) {
+                               return false;
+                           }
+                           if (ant != nullptr && ant->getDaysWithoutFood() >= maxHungerDays) {
+                               ++stats_.starvedAnts;
+                           }
+                           return true;
                        }),
         members_.end());
 
     intruders_.erase(
         std::remove_if(intruders_.begin(), intruders_.end(),
-                       [](const std::unique_ptr<Slaver>& slaver) {
-                           return slaver == nullptr || !slaver->isAlive();
+                       [this](const std::unique_ptr<Slaver>& slaver) {
+                           if (slaver != nullptr && slaver->isAlive()) {
+                               return false;
+                           }
+                           if (slaver != nullptr && slaver->hasEscaped()) {
+                               ++stats_.slaversEscaped;
+                           }
+                           return true;
                        }),
         intruders_.end());
 
-    if (currentHour % config.hoursPerDay == 0 && queen_ != nullptr && queen_->isAlive()) {
-        static thread_local std::mt19937 rng(std::random_device{}());
-        std::uniform_real_distribution<double> dist(0.0, 1.0);
-
+    if (currentHour % config.hoursPerDay == 0 && isQueenAlive()) {
         const int antMaxAgeHours = config.antLifespanYears * config.daysPerYear * config.hoursPerDay;
-        const int birthsCount = queen_->isAttackedToday() ? 0 : (2 + pendingLarvaeBonus_);
+        // L'agression prive la colonie des naissances du jour ; les larves sauvées éclosent malgré tout.
+        const int birthsCount = (queen_->isAttackedToday() ? 0 : config.birthsPerDay) + pendingLarvaeBonus_;
         pendingLarvaeBonus_ = 0;
 
         for (int i = 0; i < birthsCount; ++i) {
-            AntRole role = AntRole::WORKER;
-            if (nextAntId_ == 1) {
-                role = AntRole::SCOUT;
-            } else {
-                const double r = dist(rng);
-                if (r < 0.80) {
-                    role = AntRole::WORKER;
-                } else if (r < 0.95) {
-                    role = AntRole::SOLDIER;
-                } else {
-                    role = AntRole::SCOUT;
-                }
+            const Position birthPlace = findBirthCell(grid);
+            spawnAnt(queen_->chooseBirthRole(config), birthPlace, antMaxAgeHours, config);
+            ++stats_.births;
+            if (grid.isValidPosition(birthPlace)) {
+                grid.addOccupant(birthPlace);
             }
-            spawnAnt(role, center_, antMaxAgeHours, config);
         }
 
         queen_->resetDailyCounters();
     }
 
     updateExpansion(grid, config.colonyExpansionThreshold);
+}
+
+Position Colony::findBirthCell(const Grid& grid) const {
+    for (const Position& cell : colonyCells_) {
+        if (grid.hasRoom(cell)) {
+            return cell;
+        }
+    }
+    return center_;
+}
+
+void Colony::rebuildOccupancy(Grid& grid) const {
+    grid.clearOccupancy();
+    const auto occupy = [&grid](const Ant& ant) {
+        if (ant.isAlive() && grid.isValidPosition(ant.getPosition())) {
+            grid.addOccupant(ant.getPosition());
+        }
+    };
+    if (queen_ != nullptr) {
+        occupy(*queen_);
+    }
+    for (const auto& ant : members_) {
+        occupy(*ant);
+    }
+    for (const auto& slaver : intruders_) {
+        occupy(*slaver);
+    }
 }
 
 bool Colony::isQueenAlive() const {
@@ -264,6 +342,27 @@ size_t Colony::getCountByRole(AntRole role) const {
         }
     }
     return count;
+}
+
+size_t Colony::getWorkerCount(WorkerStage stage) const {
+    return std::count_if(members_.begin(), members_.end(),
+        [stage](const std::unique_ptr<Ant>& ant) {
+            const auto* worker = dynamic_cast<const Worker*>(ant.get());
+            return worker != nullptr && worker->isAlive() && worker->getRole() == AntRole::WORKER &&
+                worker->getStage() == stage;
+        });
+}
+
+size_t Colony::getCarryingWorkerCount() const {
+    return std::count_if(members_.begin(), members_.end(),
+        [](const std::unique_ptr<Ant>& ant) {
+            const auto* worker = dynamic_cast<const Worker*>(ant.get());
+            return worker != nullptr && worker->isAlive() && worker->isCarryingFood();
+        });
+}
+
+const ColonyStats& Colony::getStats() const {
+    return stats_;
 }
 
 const std::vector<Position>& Colony::getColonyCells() const {
