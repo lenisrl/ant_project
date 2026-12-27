@@ -11,12 +11,20 @@ public:
     Position();
     Position(int x, int y);
 
-    int getX() const;
-    int getY() const;
+    // Appelées à chaque déplacement de fourmi : définies inline pour éviter un appel de fonction.
+    inline int getX() const { return x; }
+    inline int getY() const { return y; }
     void setX(int x);
     void setY(int y);
 
-    bool operator==(const Position& other) const;
+    inline bool operator==(const Position& other) const
+    {
+        return x == other.x && y == other.y;
+    }
+    inline bool operator<(const Position& other) const
+    {
+        return y < other.y || (y == other.y && x < other.x);
+    }
 };
 
 #endif

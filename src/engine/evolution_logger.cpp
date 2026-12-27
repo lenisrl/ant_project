@@ -20,7 +20,10 @@ EvolutionLogger::~EvolutionLogger() {
 }
 
 void EvolutionLogger::writeHeader() {
-    out_ << "# hour day population food_stock total_pheromones\n";
+    out_ << "# hour day population food_stock total_pheromones"
+         << " minor_workers major_workers scouts soldiers slavers"
+         << " births larvae_stolen larvae_rescued slavers_killed slavers_escaped"
+         << " food_collected starved_ants explored_cells nest_cells carrying_workers\n";
 }
 
 void EvolutionLogger::logStep(int hour, int population, double foodStock, double totalPheromones, int hoursPerDay) {
@@ -34,4 +37,30 @@ void EvolutionLogger::logStep(int hour, int population, double foodStock, double
          << foodStock << " "
          << totalPheromones << std::endl;
     out_.flush();
+}
+
+void EvolutionLogger::logStep(const EvolutionRecord& record, int hoursPerDay) {
+    if (hoursPerDay <= 0) {
+        throw std::invalid_argument("Le nombre d'heures par jour doit etre positif");
+    }
+    out_ << record.hour << " "
+         << record.hour / hoursPerDay << " "
+         << record.population << " "
+         << record.foodStock << " "
+         << record.totalPheromones << " "
+         << record.minorWorkers << " "
+         << record.majorWorkers << " "
+         << record.scouts << " "
+         << record.soldiers << " "
+         << record.slavers << " "
+         << record.births << " "
+         << record.larvaeStolen << " "
+         << record.larvaeRescued << " "
+         << record.slaversKilled << " "
+         << record.slaversEscaped << " "
+         << record.foodCollected << " "
+         << record.starvedAnts << " "
+         << record.exploredCells << " "
+         << record.nestCells << " "
+         << record.carryingWorkers << std::endl;
 }

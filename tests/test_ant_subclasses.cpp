@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdlib>
+
 #include "models/ants/ant_role.hpp"
 #include "models/ants/queen.hpp"
 #include "models/ants/scout.hpp"
@@ -53,20 +56,47 @@ TEST(QueenTest, StepAdvancesAgeAndDiesAtMaxAge) {
     EXPECT_FALSE(queen.isAlive());
 }
 
-TEST(QueenTest, ConsumesFoodEachHourAndDiesIfStarvingTooLong) {
+TEST(QueenTest, ConsumesDailyRationAndDiesAfterTenDaysWithoutFood) {
     const Position center{10, 10};
     Queen queen(1, center, 87600);
     Grid grid(21, 21);
-    Colony colony(center, 1);
+    Colony colony(center, 0.015);
 
-    queen.step(grid, colony);
-    EXPECT_EQ(colony.getFoodStock(), 0);
+    for (int h = 0; h < 24; ++h) {
+        queen.step(grid, colony);
+    }
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 0.005);
+    EXPECT_EQ(queen.getDaysWithoutFood(), 0);
+
+    for (int h = 0; h < 9 * 24; ++h) {
+        queen.step(grid, colony);
+    }
     EXPECT_TRUE(queen.isAlive());
+    EXPECT_EQ(queen.getDaysWithoutFood(), 9);
 
-    for (int h = 0; h < 10 * 24; ++h) {
+    for (int h = 0; h < 24; ++h) {
         queen.step(grid, colony);
     }
     EXPECT_FALSE(queen.isAlive());
+}
+
+TEST(QueenTest, HungryQueenRecoversWhenFoodComesBack) {
+    const Position center{10, 10};
+    Queen queen(1, center, 87600);
+    Grid grid(21, 21);
+    Colony colony(center, 0.0);
+
+    for (int h = 0; h < 5 * 24; ++h) {
+        queen.step(grid, colony);
+    }
+    EXPECT_EQ(queen.getDaysWithoutFood(), 5);
+
+    colony.depositFood(1.0);
+    for (int h = 0; h < 24; ++h) {
+        queen.step(grid, colony);
+    }
+    EXPECT_EQ(queen.getDaysWithoutFood(), 0);
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 0.99);
 }
 
 TEST(QueenTest, ColonyProducesNoBirthsNextDayWhenQueenWasAttacked) {
@@ -176,6 +206,203 @@ TEST(WorkerTest, ReturningWorkerDepositsFoodAtColonyAndRefillsReserve)
     EXPECT_EQ(colony.getFoodStock(), 3);
 }
 
+namespace {
+
+Grid exploredGrid(int width, int height, const Position& nest) {
+    Grid grid(width, height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            grid.getCell(Position(x, y)).setExplored(true);
+        }
+    }
+    grid.getCell(nest).setType(CellType::COLONY);
+    return grid;
+}
+
+void makeMajor(Worker& worker) {
+    for (int h = 0; h < 15 * 24; ++h) {
+        worker.advanceAge();
+    }
+}
+
+}
+
+TEST(WorkerTest, MinorWorkerStaysInsideTheNest) {
+    const Position center{2, 2};
+    Grid grid = exploredGrid(5, 5, center);
+    grid.getCell(Position(3, 2)).setType(CellType::COLONY);
+    Colony colony(center, 10.0);
+    Worker worker(1, center, center, 8760, 500.0);
+
+    for (int h = 0; h < 48; ++h) {
+        worker.step(grid, colony);
+        const CellType type = grid.getCell(worker.getPosition()).getType();
+        EXPECT_EQ(type, CellType::COLONY);
+    }
+}
+
+TEST(WorkerTest, MajorWorkerNeverEntersUnexploredCells) {
+    const Position center{5, 5};
+    Grid grid(11, 11);
+    grid.getCell(center).setType(CellType::COLONY);
+    grid.getCell(center).setExplored(true);
+    for (int x = 6; x <= 8; ++x) {
+        grid.getCell(Position(x, 5)).setExplored(true);
+    }
+    Colony colony(center, 10.0);
+    Worker worker(1, center, center, 8760, 500.0);
+    makeMajor(worker);
+
+    for (int h = 0; h < 50; ++h) {
+        worker.step(grid, colony);
+        EXPECT_TRUE(grid.getCell(worker.getPosition()).isExplored());
+    }
+}
+
+TEST(WorkerTest, ReturnTripFollowsPathAndLeavesDecreasingPheromones) {
+    const Position center{0, 0};
+    Grid grid = exploredGrid(7, 1, center);
+    grid.getCell(Position(5, 0)).setType(CellType::FOOD);
+    grid.getCell(Position(5, 0)).addFoodAmount(10.0);
+    SimulationConfig config;
+    config.workerExplorationRate = 0.0;
+    Colony colony(center, 0.0, config);
+    Worker worker(1, center, center, 8760, 500.0);
+    makeMajor(worker);
+
+    for (int h = 0; h < 5; ++h) {
+        worker.step(grid, colony);
+    }
+    ASSERT_EQ(worker.getPosition(), Position(5, 0));
+    ASSERT_TRUE(worker.isCarryingFood());
+    EXPECT_DOUBLE_EQ(grid.getCell(Position(5, 0)).getFoodAmount(), 9.0);
+
+    for (int h = 0; h < 5; ++h) {
+        worker.step(grid, colony);
+    }
+    EXPECT_EQ(worker.getPosition(), center);
+    EXPECT_FALSE(worker.isCarryingFood());
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 1.0);
+    EXPECT_DOUBLE_EQ(worker.getPheromoneReserve(), 500.0);
+    for (int x = 1; x < 4; ++x) {
+        const double nearFood = grid.getCell(Position(x + 1, 0)).getPheromoneLevel();
+        const double nearNest = grid.getCell(Position(x, 0)).getPheromoneLevel();
+        EXPECT_GT(nearNest, 0.0);
+        EXPECT_GT(nearFood, nearNest);
+    }
+}
+
+TEST(WorkerTest, SearchingWorkerClimbsThePheromoneTrail) {
+    const Position center{2, 2};
+    Grid grid = exploredGrid(5, 5, center);
+    grid.getCell(Position(3, 3)).setPheromoneLevel(10.0);
+    grid.getCell(Position(4, 4)).setPheromoneLevel(20.0);
+    SimulationConfig config;
+    config.workerExplorationRate = 0.0;
+    Colony colony(center, 10.0, config);
+    Worker worker(1, center, center, 8760, 500.0);
+    makeMajor(worker);
+
+    worker.step(grid, colony);
+    EXPECT_EQ(worker.getPosition(), Position(3, 3));
+    worker.step(grid, colony);
+    EXPECT_EQ(worker.getPosition(), Position(4, 4));
+}
+
+TEST(WorkerTest, DyingWorkerDropsCarriedFoodOnItsCell) {
+    const Position center{0, 0};
+    Grid grid = exploredGrid(3, 1, center);
+    grid.getCell(Position(2, 0)).setType(CellType::FOOD);
+    grid.getCell(Position(2, 0)).addFoodAmount(1.0);
+    Colony colony(center, 10.0);
+    Worker worker(1, Position(2, 0), center, 15 * 24 + 2, 500.0);
+    makeMajor(worker);
+
+    worker.step(grid, colony);
+    ASSERT_TRUE(worker.isCarryingFood());
+    EXPECT_EQ(grid.getCell(Position(2, 0)).getType(), CellType::EMPTY);
+
+    worker.step(grid, colony);
+    EXPECT_FALSE(worker.isAlive());
+    EXPECT_FALSE(worker.isCarryingFood());
+    EXPECT_EQ(grid.getCell(Position(2, 0)).getType(), CellType::FOOD);
+    EXPECT_DOUBLE_EQ(grid.getCell(Position(2, 0)).getFoodAmount(), 1.0);
+}
+
+TEST(ScoutTest, ExploresNewCellsOnlyAfterItsMinorPeriod) {
+    const Position center{10, 10};
+    Grid grid(21, 21);
+    grid.getCell(center).setType(CellType::COLONY);
+    grid.getCell(center).setExplored(true);
+    Colony colony(center, 10.0);
+    Scout scout(1, center, center, 8760);
+
+    for (int h = 1; h < 2 * 24; ++h) {
+        scout.step(grid, colony);
+        EXPECT_EQ(scout.getPosition(), center);
+    }
+
+    for (int h = 0; h < 30; ++h) {
+        scout.step(grid, colony);
+    }
+    int explored = 0;
+    for (int y = 0; y < grid.getHeight(); ++y) {
+        for (int x = 0; x < grid.getWidth(); ++x) {
+            explored += grid.getCell(Position(x, y)).isExplored();
+        }
+    }
+    EXPECT_GT(explored, 20);
+}
+
+TEST(WorkerTest, SearchingWorkerBacktracksOutOfDeadEnds) {
+    const Position center{0, 2};
+    Grid grid(9, 5);
+    for (int y = 0; y < 5; ++y) {
+        for (int x = 0; x < 9; ++x) {
+            grid.setCell(Position(x, y), Cell(CellType::OBSTACLE));
+        }
+    }
+    for (int x = 0; x < 9; ++x) {
+        grid.setCell(Position(x, 2), Cell(CellType::EMPTY));
+    }
+    for (int y = 0; y < 2; ++y) {
+        grid.setCell(Position(4, y), Cell(CellType::EMPTY));
+    }
+    grid.setCell(center, Cell(CellType::COLONY));
+    grid.setCell(Position(8, 2), Cell(CellType::OBSTACLE));
+    grid.setCell(Position(4, 0), Cell(CellType::FOOD));
+    grid.getCell(Position(4, 0)).addFoodAmount(5.0);
+    for (int y = 0; y < 5; ++y) {
+        for (int x = 0; x < 9; ++x) {
+            grid.getCell(Position(x, y)).setExplored(true);
+        }
+    }
+    Colony colony(center, 10.0);
+    Worker worker(1, center, center, 8760, 500.0);
+    makeMajor(worker);
+
+    for (int h = 0; h < 40 && !worker.isCarryingFood(); ++h) {
+        worker.step(grid, colony);
+    }
+    EXPECT_TRUE(worker.isCarryingFood());
+}
+
+TEST(ScoutTest, RevealsTheCellsAroundItself) {
+    const Position center{5, 5};
+    Grid grid(11, 11);
+    grid.getCell(center).setType(CellType::COLONY);
+    Colony colony(center, 10.0);
+    Scout scout(1, center, center, 8760, 0);
+
+    scout.step(grid, colony);
+    const Position& p = scout.getPosition();
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            EXPECT_TRUE(grid.getCell(Position(p.getX() + dx, p.getY() + dy)).isExplored());
+        }
+    }
+}
+
 TEST(ScoutTest, InitializesAsScoutAndMinorForTwoDays) {
     const Position start{10, 10};
     const Position center{10, 10};
@@ -273,11 +500,81 @@ TEST(SoldierTest, ReturnsTowardCenterEveryHundredDays) {
         }
     }
 
-    for (int h = 0; h < 100 * 24; ++h) {
+    for (int h = 0; h < 100 * 24 - 1; ++h) {
         soldier.step(grid, colony);
+        EXPECT_FALSE(soldier.isReturningToCenter());
     }
 
-    EXPECT_EQ(soldier.getPosition(), center);
+    soldier.step(grid, colony);
+    EXPECT_TRUE(soldier.isReturningToCenter() || soldier.getPosition() == center);
+    for (int h = 0; h < 30 && soldier.isReturningToCenter(); ++h) {
+        const Position before = soldier.getPosition();
+        soldier.step(grid, colony);
+        EXPECT_LE(std::max(std::abs(soldier.getPosition().getX() - center.getX()),
+                           std::abs(soldier.getPosition().getY() - center.getY())),
+                  std::max(std::abs(before.getX() - center.getX()),
+                           std::abs(before.getY() - center.getY())));
+    }
+    EXPECT_FALSE(soldier.isReturningToCenter());
+}
+
+TEST(SoldierTest, ChasesAdjacentSlaver) {
+    const Position center{5, 5};
+    Grid grid = exploredGrid(11, 11, center);
+    Colony colony(center, 10.0);
+    colony.spawnSlaver(Position(7, 7), 8760);
+    Soldier soldier(1, Position(6, 6), center, 8760);
+
+    soldier.step(grid, colony);
+    EXPECT_EQ(soldier.getPosition(), Position(7, 7));
+}
+
+TEST(ColonyFightTest, SoldierKillsRaiderAndRescuesLarvae) {
+    const Position center{5, 5};
+    Grid grid = exploredGrid(11, 11, center);
+    SimulationConfig config;
+    config.soldierKillProbability = 1.0;
+    Colony colony(center, 10.0);
+    colony.initialize(grid, config);
+    colony.spawnAnt(AntRole::SOLDIER, center, 8760, config);
+    colony.spawnSlaver(Position(6, 5), 8760);
+
+    colony.stepAll(grid, config, 1);
+
+    EXPECT_EQ(colony.getCountByRole(AntRole::SLAVER), 0u);
+    EXPECT_EQ(colony.getPendingLarvaeBonus(), config.larvaeStolenPerAttack);
+}
+
+TEST(ColonyFightTest, SoldierKillsOnlyOneRaiderPerTurn) {
+    const Position center{5, 5};
+    Grid grid = exploredGrid(11, 11, center);
+    SimulationConfig config;
+    config.soldierKillProbability = 1.0;
+    Colony colony(center, 10.0);
+    colony.initialize(grid, config);
+    colony.spawnAnt(AntRole::SOLDIER, center, 8760, config);
+    colony.spawnSlaver(Position(6, 5), 8760);
+    colony.spawnSlaver(Position(4, 5), 8760);
+
+    colony.stepAll(grid, config, 1);
+    EXPECT_EQ(colony.getCountByRole(AntRole::SLAVER), 1u);
+    colony.stepAll(grid, config, 2);
+    EXPECT_EQ(colony.getCountByRole(AntRole::SLAVER), 0u);
+}
+
+TEST(ColonyFightTest, FailedAttemptLeavesRaiderAlive) {
+    const Position center{5, 5};
+    Grid grid = exploredGrid(11, 11, center);
+    SimulationConfig config;
+    config.soldierKillProbability = 0.0;
+    Colony colony(center, 10.0);
+    colony.initialize(grid, config);
+    colony.spawnAnt(AntRole::SOLDIER, center, 8760, config);
+    colony.spawnSlaver(Position(6, 5), 8760);
+
+    colony.stepAll(grid, config, 1);
+    EXPECT_EQ(colony.getCountByRole(AntRole::SLAVER), 1u);
+    EXPECT_EQ(colony.getPendingLarvaeBonus(), 0);
 }
 
 TEST(SlaverTest, InitializesAsSlaverAtEntryCornerWithoutLarvae) {
@@ -331,6 +628,58 @@ TEST(SlaverTest, AttacksQueenAndStealsLarvaeAtColonyCenter) {
     EXPECT_EQ(slaver.getPosition(), center);
     EXPECT_GT(slaver.getStolenLarvae(), 0);
     EXPECT_TRUE(slaver.isReturning());
+}
+
+TEST(SlaverTest, AttackPreventsBirthsAtTheEndOfTheDay) {
+    const Position center{5, 5};
+    Grid grid = exploredGrid(11, 11, center);
+    SimulationConfig config;
+    Colony colony(center, 10.0);
+    colony.initialize(grid, config);
+    colony.spawnSlaver(Position(6, 6), 8760);
+
+    for (int hour = 1; hour <= config.hoursPerDay; ++hour) {
+        colony.stepAll(grid, config, hour);
+    }
+    EXPECT_EQ(colony.getTotalPopulation(), 1u);
+
+    for (int hour = config.hoursPerDay + 1; hour <= 2 * config.hoursPerDay; ++hour) {
+        colony.stepAll(grid, config, hour);
+    }
+    EXPECT_EQ(colony.getTotalPopulation(), 3u);
+}
+
+TEST(SlaverTest, StealsColonyFoodInsideTheNest) {
+    const Position center{1, 1};
+    Grid grid = exploredGrid(3, 3, center);
+    Colony colony(center, 1.0);
+    Slaver slaver(1, center, Position(10, 10), 8760);
+
+    for (int h = 0; h < 24; ++h) {
+        slaver.step(grid, colony);
+        slaver.setPosition(center);
+    }
+    EXPECT_DOUBLE_EQ(colony.getFoodStock(), 0.999);
+    EXPECT_EQ(slaver.getDaysWithoutFood(), 0);
+}
+
+TEST(SlaverTest, EscapesWithLarvaeThroughItsEntryCorner) {
+    const Position center{3, 3};
+    const Position corner{0, 0};
+    Grid grid(7, 7);
+    Colony colony(center, 10.0);
+    Slaver slaver(1, corner, center, 8760);
+
+    for (int h = 0; h < 3; ++h) {
+        slaver.step(grid, colony);
+    }
+    ASSERT_TRUE(slaver.isReturning());
+    for (int h = 0; h < 3; ++h) {
+        slaver.step(grid, colony);
+    }
+    EXPECT_FALSE(slaver.isAlive());
+    EXPECT_TRUE(slaver.hasEscaped());
+    EXPECT_EQ(slaver.getStolenLarvae(), 2);
 }
 
 TEST(SlaverTest, ReturnsTowardCornerWhenCarryingLarvae) {

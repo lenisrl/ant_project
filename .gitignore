@@ -10,3 +10,7 @@ third_party/
 simulator*
 build/
 evolution.txt
+
+# generated images
+capture_heure_*.png
+evolution.png

@@ -17,11 +17,14 @@ int main()
 
 #ifdef USE_SFML
         SfmlViewer viewer(grid.getWidth(), grid.getHeight());
-        viewer.render(grid, simulator.getCurrentHour());
+        viewer.render(grid, simulator.getColony(), simulator.getCurrentHour());
         simulator.run(&viewer);
+        while (viewer.isOpen()) {
+            viewer.render(grid, simulator.getColony(), simulator.getCurrentHour());
+        }
 #else
-        ConsoleViewer viewer;
-        viewer.render(grid, simulator.getCurrentHour());
+        ConsoleViewer viewer(24 * 7, 15);
+        viewer.render(grid, simulator.getColony(), simulator.getCurrentHour());
         simulator.run(&viewer);
 #endif
         return 0;

@@ -1,26 +1,10 @@
 #include "models/ants/slaver.hpp"
 
-#include <algorithm>
-#include <cstdlib>
-
+#include "config.hpp"
 #include "models/ants/ant_role.hpp"
 #include "models/cell.hpp"
+#include "models/colony.hpp"
 #include "models/grid.hpp"
-
-namespace {
-constexpr int kMaxHungerHours = 10 * 24;
-constexpr int kMaxStolenLarvae = 2;
-
-int stepToward(int current, int target) {
-    if (current < target) {
-        return current + 1;
-    }
-    if (current > target) {
-        return current - 1;
-    }
-    return current;
-}
-}
 
 Slaver::Slaver(int id,
                const Position& startPos,
@@ -29,42 +13,35 @@ Slaver::Slaver(int id,
     : Ant(id, AntRole::SLAVER, startPos, colonyCenter, maxAgeHours),
       stolenLarvae(0),
       returningToEnemyNest(false),
-      entryCorner(startPos),
-      hoursWithoutFood(0) {}
+      escaped(false),
+      entryCorner(startPos) {}
 
-void Slaver::step(Grid& grid, Colony&) {
+void Slaver::step(Grid& grid, Colony& colony) {
     if (!isAlive()) {
         return;
     }
 
     advanceAge();
+    eat(grid, colony);
     if (!isAlive()) {
         return;
     }
 
-    ++hoursWithoutFood;
-    if (hoursWithoutFood >= kMaxHungerHours) {
-        alive = false;
+    if (returningToEnemyNest) {
+        moveHome(grid, false);
+        if (pos == entryCorner) {
+            escape();
+        }
         return;
     }
 
-    const Position target = returningToEnemyNest ? entryCorner : colonyCenter;
-    const Position next{
-        stepToward(pos.getX(), target.getX()),
-        stepToward(pos.getY(), target.getY())
-    };
-
-    if (grid.isValidPosition(next) && !grid.getCell(next).isObstacle()) {
-        setPosition(next);
+    moveToward(grid, colonyCenter, false);
+    if (pos == colonyCenter) {
+        colony.notifyQueenAttacked();
+        const int stolen = colony.getConfig().larvaeStolenPerAttack;
+        captureLarvae(stolen);
+        colony.recordLarvaeStolen(stolen);
     }
-
-    if (!returningToEnemyNest && pos == colonyCenter) {
-        captureLarvae(kMaxStolenLarvae);
-    } else if (returningToEnemyNest && stolenLarvae > 0 && pos == entryCorner) {
-        alive = false;
-    }
-
-    recordStep(pos);
 }
 
 int Slaver::getStolenLarvae() const {
@@ -75,10 +52,51 @@ bool Slaver::isReturning() const {
     return returningToEnemyNest;
 }
 
+bool Slaver::hasEscaped() const {
+    return escaped;
+}
+
 void Slaver::captureLarvae(int count) {
     if (count <= 0) {
         return;
     }
-    stolenLarvae = std::min(kMaxStolenLarvae, stolenLarvae + count);
+    stolenLarvae += count;
     returningToEnemyNest = true;
+}
+
+void Slaver::escape() {
+    // Sortie du terrain : la fourmi rejoint sa colonie, hors de la simulation.
+    escaped = true;
+    alive = false;
+}
+
+double Slaver::getDailyRation(const SimulationConfig& config) const {
+    return config.slaverDailyFood;
+}
+
+int Slaver::getMaxHungerDays(const SimulationConfig& config) const {
+    return config.slaverMaxHungerDays;
+}
+
+bool Slaver::takeRation(Grid& grid, Colony& colony, double ration) {
+    if (!grid.isValidPosition(pos)) {
+        return false;
+    }
+    Cell& cell = grid.getCell(pos);
+    if (cell.getType() == CellType::COLONY) {
+        return colony.consumeFood(ration);
+    }
+    if (cell.getType() == CellType::FOOD && cell.getFoodAmount() >= ration) {
+        cell.takeFood(ration);
+        return true;
+    }
+    return false;
+}
+
+bool Slaver::isHomeCell(const Grid&, const Position& p) const {
+    return p == entryCorner;
+}
+
+Position Slaver::getHome() const {
+    return entryCorner;
 }

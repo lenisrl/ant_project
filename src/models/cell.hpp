@@ -28,6 +28,8 @@ public:
     double getFoodAmount() const;
     void addFoodAmount(double food);
     void removeFoodAmount(double food);
+    double takeFood(double food);
+    void dropFood(double food);
     double getPheromoneLevel() const;
     void setPheromoneLevel(double pheromone, double saturation = 1000.0);
     bool isExplored() const;

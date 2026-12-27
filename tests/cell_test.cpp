@@ -95,3 +95,32 @@ TEST(CellTests, CellExplorationTests)
     cell.setExplore();
     EXPECT_TRUE(cell.isExplored());
 }
+TEST(CellTests, TakeFoodEmptiesExhaustedStocks)
+{
+    Cell cell(CellType::FOOD);
+    cell.addFoodAmount(1.5);
+
+    EXPECT_DOUBLE_EQ(cell.takeFood(1.0), 1.0);
+    EXPECT_EQ(cell.getType(), CellType::FOOD);
+    EXPECT_DOUBLE_EQ(cell.takeFood(1.0), 0.5);
+    EXPECT_DOUBLE_EQ(cell.getFoodAmount(), 0.0);
+    EXPECT_EQ(cell.getType(), CellType::EMPTY);
+    EXPECT_DOUBLE_EQ(cell.takeFood(1.0), 0.0);
+}
+
+TEST(CellTests, DropFoodTurnsEmptyCellsIntoFood)
+{
+    Cell empty;
+    empty.dropFood(1.0);
+    EXPECT_EQ(empty.getType(), CellType::FOOD);
+    EXPECT_DOUBLE_EQ(empty.getFoodAmount(), 1.0);
+
+    Cell nest(CellType::COLONY);
+    nest.dropFood(1.0);
+    EXPECT_EQ(nest.getType(), CellType::COLONY);
+    EXPECT_DOUBLE_EQ(nest.getFoodAmount(), 1.0);
+
+    Cell untouched;
+    untouched.dropFood(0.0);
+    EXPECT_EQ(untouched.getType(), CellType::EMPTY);
+}
