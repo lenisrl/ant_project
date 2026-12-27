@@ -7,8 +7,8 @@ package "Simulation & Sorties" {
     - currentHour : int
     - grid : Grid
     - colony : Colony
-    + run()
-    + step()
+    + run(viewer : SimulationViewer*)
+    + stepHour()
   }
 
   class EvolutionLogger {
@@ -16,61 +16,58 @@ package "Simulation & Sorties" {
     + logStep()
   }
 
-  class Viewer {
-    + render()
+  interface SimulationViewer {
+    + {abstract} render(grid : Grid, hour : int)
   }
+
+  class SfmlViewer
+  class ConsoleViewer
 }
 
 package "Colonie & Fourmis" {
   class Colony {
     - center : Position
     - foodStock : double
-    - size : int
-    + evolve()
+    + stepAll(grid : Grid)
     + spawnAnt()
-    + expand()
+    + expand(grid : Grid)
+    + depositFood(amount : double)
+    + consumeFood(amount : double) : bool
   }
 
   abstract class Ant {
-    # position : Position
-    # age : int
+    # pos : Position
+    # colonyCenter : Position
+    # ageHours : int
     # alive : bool
-    + {abstract} act(grid : Grid, colony : Colony)
-    + move()
+    + {abstract} step(grid : Grid, colony : Colony)
   }
 
   class Queen {
-    - lifespan : int
-    - wasAttacked : bool
-    + act(grid : Grid, colony : Colony)
-    + reproduce()
+    - wasAttackedToday : bool
+    + step(grid : Grid, colony : Colony)
   }
 
   class Worker {
-    - isMajor : bool
     - carryingFood : bool
     - pheromoneReserve : double
-    + act(grid : Grid, colony : Colony)
-    + forage()
-    + dropPheromone()
+    + step(grid : Grid, colony : Colony)
+    + isMinor() : bool
   }
 
   class Scout {
-    + act(grid : Grid, colony : Colony)
-    + explore()
+    + step(grid : Grid, colony : Colony)
   }
 
   class Soldier {
-    + act(grid : Grid, colony : Colony)
-    + attack(enemy : Slaver)
+    + step(grid : Grid, colony : Colony)
+    + fightSlaver()
   }
 
   class Slaver {
-    - position : Position
     - stolenLarvae : int
-    - hunger : int
-    + act(grid : Grid, colony : Colony)
-    + stealLarva()
+    + step(grid : Grid, colony : Colony)
+    + attackQueen()
   }
 }
 
@@ -87,15 +84,16 @@ package "Environnement" {
     - foodAmount : double
     - pheromoneLevel : double
     - explored : bool
-    + evaporate()
-    + diffuse()
+    + evaporate(rate : double)
   }
 }
 
 Simulator "1" *-- "1" Grid
 Simulator "1" *-- "1" Colony
 Simulator "1" --> "1" EvolutionLogger
-Simulator "1" --> "0..1" Viewer
+Simulator "1" --> "0..1" SimulationViewer
+SimulationViewer <|.. SfmlViewer
+SimulationViewer <|.. ConsoleViewer
 
 Colony "1" *-- "1" Queen
 Colony "1" *-- "*" Ant
@@ -104,8 +102,9 @@ Colony --> Grid
 
 Ant <|-- Queen
 Ant <|-- Worker
-Ant <|-- Scout
+Worker <|-- Scout
 Ant <|-- Soldier
+Ant <|-- Slaver
 
 Grid "1" *-- "*" Cell
 
